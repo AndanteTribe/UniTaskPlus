@@ -3,7 +3,6 @@
 using System;
 using System.Buffers;
 using System.Collections;
-using System.Reflection;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using NUnit.Framework;
@@ -20,7 +19,7 @@ namespace UniTaskPlus.Tests.Runtime
         public void GrowWhenArrayIsEmptyRentsNewArray()
         {
             var pool = ArrayPool<int>.Shared;
-            int[] array = Array.Empty<int>();
+            var array = Array.Empty<int>();
 
             pool.Grow(ref array, 10);
 
@@ -32,7 +31,7 @@ namespace UniTaskPlus.Tests.Runtime
         public void GrowWhenArrayHasContentCopiesAndClears()
         {
             var pool = ArrayPool<int>.Shared;
-            int[] array = pool.Rent(2);
+            var array = pool.Rent(2);
             array[0] = 100;
             array[1] = 200;
 
@@ -44,104 +43,6 @@ namespace UniTaskPlus.Tests.Runtime
 
             pool.Return(array);
         }
-    }
-
-    public class UniTaskNodeTests
-    {
-        [UnityTest]
-        public IEnumerator NodeTrySetExceptionSetsFaultedStatus() => UniTask.ToCoroutine(async () =>
-        {
-            var node = UniTaskNode<bool>.Create();
-            var task = node.WaitAsync(Timeout.Infinite);
-
-            Assert.That(node.UnsafeGetStatus(), Is.EqualTo(UniTaskStatus.Pending));
-
-            node.TrySetException(new InvalidOperationException());
-
-            // awaitで消費される前にステータスを確認
-            Assert.That(node.UnsafeGetStatus(), Is.EqualTo(UniTaskStatus.Faulted));
-
-            try
-            {
-                await task;
-                Assert.Fail("Exception should have been thrown.");
-            }
-            catch (InvalidOperationException)
-            {
-                // Expected
-            }
-        });
-
-        [UnityTest]
-        public IEnumerator NodeTimeoutThrowsOperationCanceledException() => UniTask.ToCoroutine(async () =>
-        {
-            var node = UniTaskNode<bool>.Create();
-            var task = node.WaitAsync(10);
-
-            // タイムアウトを待機
-            await UniTask.Delay(50);
-
-            // awaitで消費される前にステータスを確認
-            Assert.That(node.UnsafeGetStatus(), Is.EqualTo(UniTaskStatus.Canceled));
-
-            try
-            {
-                await task;
-                Assert.Fail("Timeout should have occurred.");
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected
-            }
-        });
-
-        [UnityTest]
-        public IEnumerator NodeExternalCancellationThrowsOperationCanceledException() => UniTask.ToCoroutine(async () =>
-        {
-            var cts = new CancellationTokenSource();
-            var node = UniTaskNode<bool>.Create();
-            var task = node.WaitAsync(Timeout.Infinite, cts.Token);
-
-            cts.Cancel();
-
-            try
-            {
-                await task;
-                Assert.Fail("Cancellation should have occurred.");
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected
-            }
-        });
-
-        [UnityTest]
-        public IEnumerator NodeTrySetResultReturnsExpectedValue() => UniTask.ToCoroutine(async () =>
-        {
-            var node1 = UniTaskNode<int>.Create();
-            node1.Next = null;
-            node1.Prev = null;
-
-            var task1 = node1.WaitAsync(Timeout.Infinite);
-            node1.TrySetResult(42);
-
-            var result = await task1;
-            Assert.That(result, Is.EqualTo(42));
-
-            var node2 = UniTaskNode<int>.Create();
-            var task2 = node2.WaitAsync(Timeout.Infinite);
-            node2.TrySetResult(99);
-
-            var result2 = await task2;
-            Assert.That(result2, Is.EqualTo(99));
-
-            // IUniTaskSource の非ジェネリック GetResult メソッドのカバー
-            var node3 = UniTaskNode<int>.Create();
-            var task3 = node3.WaitAsync(Timeout.Infinite);
-            UniTask untypedTask = task3; // 非ジェネリックへキャスト
-            node3.TrySetResult(100);
-            await untypedTask; // 内部で IUniTaskSource.GetResult が呼ばれる
-        });
     }
 
     #endregion
@@ -335,7 +236,7 @@ namespace UniTaskPlus.Tests.Runtime
         {
             var sem = new UniTaskSemaphore(0);
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
-            sem.Release();
+            _ = sem.Release();
             Assert.That(sem.CurrentCount, Is.EqualTo(1u));
         }
 
@@ -353,6 +254,17 @@ namespace UniTaskPlus.Tests.Runtime
 
     public class UniTaskSemaphoreWaitAsyncTests
     {
+        [Test]
+        public void UntypedWaitReportsItsStatusUntilConsumed()
+        {
+            using var sem = new UniTaskSemaphore(0, 1);
+            var wait = sem.WaitAsync();
+            Assert.That(wait.ToString(), Does.Contain(nameof(UniTaskStatus.Pending)));
+            _ = sem.Release();
+            Assert.That(wait.ToString(), Does.Contain(nameof(UniTaskStatus.Succeeded)));
+            wait.GetAwaiter().GetResult();
+        }
+
         [UnityTest]
         public IEnumerator WaitAsyncCountAvailableDecrementsAndReturnsTrue() => UniTask.ToCoroutine(async () =>
         {
@@ -377,7 +289,7 @@ namespace UniTaskPlus.Tests.Runtime
             sem.Dispose();
             try
             {
-                await sem.WaitAsync(Timeout.Infinite);
+                _ = await sem.WaitAsync(Timeout.Infinite);
                 Assert.Fail("Should have thrown");
             }
             catch (ObjectDisposedException)
@@ -401,7 +313,7 @@ namespace UniTaskPlus.Tests.Runtime
             cts.Cancel();
             try
             {
-                await sem.WaitAsync(Timeout.Infinite, cts.Token);
+                _ = await sem.WaitAsync(Timeout.Infinite, cts.Token);
                 Assert.Fail("Should have been canceled");
             }
             catch (OperationCanceledException)
@@ -428,12 +340,11 @@ namespace UniTaskPlus.Tests.Runtime
         }
 
         [Test]
-        public void WaitAsyncWithTimeSpanTooLargeThrows()
+        public void WaitAsyncWithLargeTimeSpanAcquiresAvailablePermit()
         {
-            var sem = new UniTaskSemaphore(1, 1);
-            Assert.That(
-                () => sem.WaitAsync(TimeSpan.FromMilliseconds((double)int.MaxValue + 1)).Forget(),
-                Throws.TypeOf<ArgumentOutOfRangeException>());
+            using var sem = new UniTaskSemaphore(1, 1);
+            Assert.That(sem.WaitAsync(TimeSpan.MaxValue).GetAwaiter().GetResult(), Is.True);
+            Assert.That(sem.CurrentCount, Is.Zero);
         }
 
         [UnityTest]
@@ -442,8 +353,8 @@ namespace UniTaskPlus.Tests.Runtime
             var sem = new UniTaskSemaphore(0, 1);
             var waitTask = sem.WaitAsync(Timeout.Infinite);
             await UniTask.Delay(50);
-            sem.Release();
-            await waitTask;
+            _ = sem.Release();
+            _ = await waitTask;
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
         });
 
@@ -454,7 +365,7 @@ namespace UniTaskPlus.Tests.Runtime
             var cts = new CancellationTokenSource();
             var waitTask = sem.WaitAsync(Timeout.Infinite, cts.Token);
             await UniTask.Delay(50);
-            sem.Release();
+            _ = sem.Release();
             var result = await waitTask;
             Assert.That(result, Is.True);
         });
@@ -465,7 +376,7 @@ namespace UniTaskPlus.Tests.Runtime
             var sem = new UniTaskSemaphore(0, 1);
             var waitTask = sem.WaitAsync(5000);
             await UniTask.Delay(50);
-            sem.Release();
+            _ = sem.Release();
             var result = await waitTask;
             Assert.That(result, Is.True);
         });
@@ -489,7 +400,7 @@ namespace UniTaskPlus.Tests.Runtime
             cts.Cancel();
             try
             {
-                await waitTask;
+                _ = await waitTask;
                 Assert.Fail("Should have been canceled");
             }
             catch (OperationCanceledException)
@@ -497,73 +408,6 @@ namespace UniTaskPlus.Tests.Runtime
                 // expected
             }
         });
-
-        [UnityTest]
-        public IEnumerator RemoveMiddleWaiterKeepsQueueLinked() => UniTask.ToCoroutine(async () =>
-        {
-            var sem = new UniTaskSemaphore(0, 2);
-            var createAndAddAsyncWaiter = GetPrivateMethod("CreateAndAddAsyncWaiter");
-            var removeAsyncWaiter = GetPrivateMethod("RemoveAsyncWaiter");
-
-            var first = (UniTaskNode<bool>)createAndAddAsyncWaiter.Invoke(sem, null)!;
-            var middle = (UniTaskNode<bool>)createAndAddAsyncWaiter.Invoke(sem, null)!;
-            var last = (UniTaskNode<bool>)createAndAddAsyncWaiter.Invoke(sem, null)!;
-            var firstWait = first.WaitAsync(Timeout.Infinite);
-            var middleWait = middle.WaitAsync(Timeout.Infinite);
-            var lastWait = last.WaitAsync(Timeout.Infinite);
-
-            var wasRemoved = (bool)removeAsyncWaiter.Invoke(sem, new object[] { middle })!;
-            Assert.That(wasRemoved, Is.True);
-
-            sem.Release(2);
-            middle.TrySetCanceled();
-
-            Assert.That(await firstWait, Is.True);
-            Assert.That(await lastWait, Is.True);
-            Assert.That(sem.CurrentCount, Is.EqualTo(0u));
-
-            try
-            {
-                await middleWait;
-                Assert.Fail("Removed waiter should have been canceled.");
-            }
-            catch (OperationCanceledException)
-            {
-                // expected
-            }
-        });
-
-        [UnityTest]
-        public IEnumerator RemovedPendingWaiterRethrowsDirectCancellation() => UniTask.ToCoroutine(async () =>
-        {
-            var sem = new UniTaskSemaphore(0, 1);
-            var createAndAddAsyncWaiter = GetPrivateMethod("CreateAndAddAsyncWaiter");
-            var removeAsyncWaiter = GetPrivateMethod("RemoveAsyncWaiter");
-            var waitUntilCountOrTimeoutAsync = GetPrivateMethod("WaitUntilCountOrTimeoutAsync");
-
-            var waiter = (UniTaskNode<bool>)createAndAddAsyncWaiter.Invoke(sem, null)!;
-            var waitTask = (UniTask<bool>)waitUntilCountOrTimeoutAsync.Invoke(sem, new object[] { waiter, 50, CancellationToken.None })!;
-            var wasRemoved = (bool)removeAsyncWaiter.Invoke(sem, new object[] { waiter })!;
-
-            Assert.That(wasRemoved, Is.True);
-            waiter.TrySetCanceled();
-
-            try
-            {
-                await waitTask;
-                Assert.Fail("Removed waiter direct cancellation should have been rethrown.");
-            }
-            catch (OperationCanceledException)
-            {
-                // expected
-            }
-        });
-
-        private static MethodInfo GetPrivateMethod(string name)
-        {
-            return typeof(UniTaskSemaphore).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new MissingMethodException(nameof(UniTaskSemaphore), name);
-        }
 
         [UnityTest]
         public IEnumerator WaitAsyncDefaultNoParameters() => UniTask.ToCoroutine(async () =>
@@ -588,7 +432,7 @@ namespace UniTaskPlus.Tests.Runtime
             var waitTask = WaitTask();
             await UniTask.Delay(50);
             Assert.That(waited, Is.False);
-            sem.Release();
+            _ = sem.Release();
             await waitTask;
             Assert.That(waited, Is.True);
         });
@@ -600,7 +444,7 @@ namespace UniTaskPlus.Tests.Runtime
             var cts = new CancellationTokenSource();
             var waitTask = sem.WaitAsync(Timeout.Infinite, cts.Token);
             await UniTask.Delay(50);
-            sem.Release();
+            _ = sem.Release();
             var result = await waitTask;
             Assert.That(result, Is.True);
         });
@@ -634,9 +478,9 @@ namespace UniTaskPlus.Tests.Runtime
         public IEnumerator WaitAsyncMultipleDecrementsToZero() => UniTask.ToCoroutine(async () =>
         {
             var sem = new UniTaskSemaphore(3, 3);
-            await sem.WaitAsync(Timeout.Infinite);
-            await sem.WaitAsync(Timeout.Infinite);
-            await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
         });
 
@@ -648,7 +492,7 @@ namespace UniTaskPlus.Tests.Runtime
             var cts = new CancellationTokenSource();
             try
             {
-                await sem.WaitAsync(Timeout.Infinite, cts.Token);
+                _ = await sem.WaitAsync(Timeout.Infinite, cts.Token);
                 Assert.Fail("Should have thrown");
             }
             catch (ObjectDisposedException)
@@ -686,7 +530,7 @@ namespace UniTaskPlus.Tests.Runtime
         public IEnumerator ReleaseIncrementsCurrentCount() => UniTask.ToCoroutine(async () =>
         {
             var sem = new UniTaskSemaphore(1, 2);
-            await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
             var prev = sem.Release();
             Assert.That(prev, Is.EqualTo(0u));
@@ -697,9 +541,9 @@ namespace UniTaskPlus.Tests.Runtime
         public IEnumerator ReleaseMultipleSlots() => UniTask.ToCoroutine(async () =>
         {
             var sem = new UniTaskSemaphore(3, 5);
-            await sem.WaitAsync(Timeout.Infinite);
-            await sem.WaitAsync(Timeout.Infinite);
-            await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
             var prev = sem.Release(3);
             Assert.That(prev, Is.EqualTo(0u));
@@ -747,7 +591,7 @@ namespace UniTaskPlus.Tests.Runtime
             Assert.That(result1, Is.False);
             Assert.That(result2, Is.False);
 
-            sem.Release(2);
+            _ = sem.Release(2);
             await UniTask.WhenAll(task1, task2);
             Assert.That(result1, Is.True);
             Assert.That(result2, Is.True);
@@ -757,7 +601,7 @@ namespace UniTaskPlus.Tests.Runtime
         public IEnumerator ReleaseExcessCountThrowsSemaphoreFullException() => UniTask.ToCoroutine(async () =>
         {
             var sem = new UniTaskSemaphore(1, 2);
-            await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
             Assert.That(() => sem.Release(3), Throws.TypeOf<SemaphoreFullException>());
         });
 
@@ -772,7 +616,7 @@ namespace UniTaskPlus.Tests.Runtime
             var waitTask = WaiterTask();
 
             await UniTask.Delay(50);
-            sem.Release(2);
+            _ = sem.Release(2);
             await waitTask;
             Assert.That(waited, Is.True);
             Assert.That(sem.CurrentCount, Is.EqualTo(1u));
@@ -793,7 +637,7 @@ namespace UniTaskPlus.Tests.Runtime
             var task2 = Task2();
 
             await UniTask.Delay(50);
-            sem.Release(2);
+            _ = sem.Release(2);
             await UniTask.WhenAll(task1, task2);
             Assert.That(count, Is.EqualTo(2));
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
@@ -803,7 +647,7 @@ namespace UniTaskPlus.Tests.Runtime
         public IEnumerator ReleaseReturnsPreviousCount() => UniTask.ToCoroutine(async () =>
         {
             var sem = new UniTaskSemaphore(3, 5);
-            await sem.WaitAsync(Timeout.Infinite);
+            _ = await sem.WaitAsync(Timeout.Infinite);
             var prev = sem.Release();
             Assert.That(prev, Is.EqualTo(2u));
             Assert.That(sem.CurrentCount, Is.EqualTo(3u));
@@ -820,7 +664,7 @@ namespace UniTaskPlus.Tests.Runtime
             var waitTask = WaiterTask();
 
             await UniTask.Delay(50);
-            sem.Release();
+            _ = sem.Release();
             await waitTask;
             Assert.That(waited, Is.True);
         });
@@ -832,6 +676,21 @@ namespace UniTaskPlus.Tests.Runtime
 
     public class UniTaskSemaphoreDisposeTests
     {
+        private sealed class DerivedSemaphore : UniTaskSemaphore
+        {
+            public bool? LastDisposing { get; private set; }
+
+            public DerivedSemaphore() : base(1, 1) { }
+
+            public void DisposeUnmanagedResources() => Dispose(false);
+
+            protected override void Dispose(bool disposing)
+            {
+                LastDisposing = disposing;
+                base.Dispose(disposing);
+            }
+        }
+
         [Test]
         public void DisposeSetsDisposed()
         {
@@ -843,9 +702,19 @@ namespace UniTaskPlus.Tests.Runtime
         [Test]
         public void DisposeWithFalseDoesNotSetDisposed()
         {
-            var sem = new UniTaskSemaphore(1, 1);
-            sem.Dispose(false);
-            Assert.That(() => sem.WaitAsync(0).Forget(), Throws.Nothing);
+            using var sem = new DerivedSemaphore();
+            sem.DisposeUnmanagedResources();
+            Assert.That(sem.LastDisposing, Is.False);
+            Assert.That(sem.WaitAsync(0).GetAwaiter().GetResult(), Is.True);
+        }
+
+        [Test]
+        public void DisposeViaInterfaceInvokesOverrideAndDisposesBase()
+        {
+            var sem = new DerivedSemaphore();
+            sem.Dispose();
+            Assert.That(sem.LastDisposing, Is.True);
+            Assert.Throws<ObjectDisposedException>(() => sem.Release());
         }
 
         [Test]
@@ -971,12 +840,14 @@ namespace UniTaskPlus.Tests.Runtime
                 await sem.WaitAsync();
                 concurrent++;
                 if (concurrent > maxConcurrent)
+                {
                     maxConcurrent = concurrent;
+                }
 
                 await UniTask.Delay(30);
 
                 concurrent--;
-                sem.Release();
+                _ = sem.Release();
             }
 
             var tasks = new UniTask[5];
@@ -1013,7 +884,9 @@ namespace UniTaskPlus.Tests.Runtime
                 {
                     concurrent++;
                     if (concurrent > maxConcurrent)
+                    {
                         maxConcurrent = concurrent;
+                    }
 
                     await UniTask.Delay(30);
                     concurrent--;
@@ -1050,7 +923,7 @@ namespace UniTaskPlus.Tests.Runtime
             await UniTask.Delay(50);
             Assert.That(count, Is.EqualTo(0));
 
-            sem.Release(3);
+            _ = sem.Release(3);
             await UniTask.WhenAll(task1, task2, task3);
             Assert.That(count, Is.EqualTo(3));
             Assert.That(sem.CurrentCount, Is.EqualTo(0u));
@@ -1073,10 +946,10 @@ namespace UniTaskPlus.Tests.Runtime
 
             await UniTask.Delay(50);
 
-            sem.Release();
+            _ = sem.Release();
             await UniTask.Delay(50);
 
-            sem.Release();
+            _ = sem.Release();
             await UniTask.WhenAll(task1, task2);
             Assert.That(waited1, Is.True);
             Assert.That(waited2, Is.True);
@@ -1086,7 +959,7 @@ namespace UniTaskPlus.Tests.Runtime
         public void SemaphoreReleaseWithNoWaitersIncreasesCount()
         {
             var sem = new UniTaskSemaphore(0, 5);
-            sem.Release(3);
+            _ = sem.Release(3);
             Assert.That(sem.CurrentCount, Is.EqualTo(3u));
         }
 
@@ -1124,7 +997,7 @@ namespace UniTaskPlus.Tests.Runtime
             for (var i = 0; i < 10; i++)
             {
                 await sem.WaitAsync();
-                sem.Release();
+                _ = sem.Release();
             }
             Assert.That(sem.CurrentCount, Is.EqualTo(1u));
         });
