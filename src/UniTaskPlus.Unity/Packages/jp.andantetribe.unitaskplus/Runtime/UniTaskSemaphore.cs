@@ -105,7 +105,7 @@ namespace UniTaskPlus
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public UniTask WaitAsync(in CancellationToken cancellationToken = default)
         {
-            return WaitAsyncCore(Timeout.Infinite, cancellationToken).AsUniTask();
+            return WaitCoreAsync(Timeout.Infinite, cancellationToken).AsUniTask();
         }
 
         /// <summary>
@@ -116,7 +116,7 @@ namespace UniTaskPlus
         /// <exception cref="ObjectDisposedException">The semaphore has been disposed.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ScopeAwaitable WaitScopeAsync(CancellationToken cancellationToken = default) =>
-            new(this, WaitAsyncCore(Timeout.Infinite, cancellationToken));
+            new(this, WaitCoreAsync(Timeout.Infinite, cancellationToken));
 
         /// <summary>
         /// Asynchronously waits for the semaphore with timeout.
@@ -133,7 +133,7 @@ namespace UniTaskPlus
                 throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must be non-negative or -1 milliseconds for an infinite wait.");
             }
 
-            return WaitAsyncCore(totalMilliseconds, cancellationToken);
+            return WaitCoreAsync(totalMilliseconds, cancellationToken);
         }
 
         /// <summary>
@@ -151,10 +151,10 @@ namespace UniTaskPlus
                 throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must be non-negative or -1 for an infinite wait.");
             }
 
-            return WaitAsyncCore(millisecondsTimeout, cancellationToken);
+            return WaitCoreAsync(millisecondsTimeout, cancellationToken);
         }
 
-        private UniTask<bool> WaitAsyncCore(long millisecondsTimeout, CancellationToken cancellationToken)
+        private UniTask<bool> WaitCoreAsync(long millisecondsTimeout, CancellationToken cancellationToken)
         {
             CheckDispose();
             if (cancellationToken.IsCancellationRequested)
