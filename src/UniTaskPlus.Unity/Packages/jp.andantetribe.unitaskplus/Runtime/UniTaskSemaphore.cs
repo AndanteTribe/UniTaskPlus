@@ -116,7 +116,7 @@ namespace UniTaskPlus
         /// <exception cref="ObjectDisposedException">The semaphore has been disposed.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ScopeAwaitable WaitScopeAsync(CancellationToken cancellationToken = default) =>
-            new(this, WaitAsync(cancellationToken));
+            new(this, WaitAsyncCore(Timeout.Infinite, cancellationToken));
 
         /// <summary>
         /// Asynchronously waits for the semaphore with timeout.
@@ -315,7 +315,7 @@ namespace UniTaskPlus
         {
             private readonly Awaiter _awaiter;
 
-            internal ScopeAwaitable(UniTaskSemaphore semaphore, UniTask wait) =>
+            internal ScopeAwaitable(UniTaskSemaphore semaphore, UniTask<bool> wait) =>
                 _awaiter = new Awaiter(semaphore, wait.GetAwaiter());
 
             /// <summary>Gets the awaiter for this wait.</summary>
@@ -325,9 +325,9 @@ namespace UniTaskPlus
             public readonly struct Awaiter : ICriticalNotifyCompletion
             {
                 private readonly UniTaskSemaphore _semaphore;
-                private readonly UniTask.Awaiter _waitAwaiter;
+                private readonly UniTask<bool>.Awaiter _waitAwaiter;
 
-                internal Awaiter(UniTaskSemaphore semaphore, UniTask.Awaiter waitAwaiter)
+                internal Awaiter(UniTaskSemaphore semaphore, UniTask<bool>.Awaiter waitAwaiter)
                 {
                     _semaphore = semaphore;
                     _waitAwaiter = waitAwaiter;
@@ -339,7 +339,7 @@ namespace UniTaskPlus
                 /// <summary>Gets the release handle or propagates the wait's exception.</summary>
                 public Handle GetResult()
                 {
-                    _waitAwaiter.GetResult();
+                    _ = _waitAwaiter.GetResult();
                     return new Handle(_semaphore);
                 }
 
