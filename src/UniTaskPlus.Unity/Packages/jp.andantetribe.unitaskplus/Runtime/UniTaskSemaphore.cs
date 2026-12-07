@@ -102,6 +102,7 @@ namespace UniTaskPlus
         /// </summary>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A task that represents the asynchronous wait operation.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public UniTask WaitAsync(in CancellationToken cancellationToken = default)
         {
             return WaitAsyncCore(Timeout.Infinite, cancellationToken).AsUniTask();
