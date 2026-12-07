@@ -61,7 +61,7 @@ public class SemaphoreExample : MonoBehaviour
 
     private async UniTask WorkerAsync(int id, UniTaskSemaphore sem)
     {
-        // WaitScopeAsync は解放用の IDisposable ハンドルを返すため、using で自動解放できる
+        // await でセマフォを取得し、using のスコープを抜けると解放する
         using (await sem.WaitScopeAsync())
         {
             Debug.Log($"Start {id}");
@@ -114,7 +114,7 @@ public class UniTaskBagExample : MonoBehaviour
 | `UniTaskSemaphore(uint initialCount, uint maxCount)` | 新しいインスタンスを初期化します。`initialCount` で初期の同時実行許可数、`maxCount` で上限を設定します。 |
 | `CurrentCount` | 現在の残り利用可能スロット数を取得します。 |
 | `WaitAsync(CancellationToken)` | セマフォへの非同期待機を行います。 |
-| `WaitScopeAsync(CancellationToken)` | セマフォへの非同期待機を行い、`Dispose` 時に解放される `Handle` を返します。 |
+| `WaitScopeAsync(CancellationToken)` | `ScopeAwaitable` を返します。一度だけ `await` して得られる `Handle` は、`Dispose` 時にセマフォを解放します。 |
 | `WaitAsync(TimeSpan, CancellationToken)` | `TimeSpan` タイムアウト付きで非同期待機します。取得できた場合 `true`、タイムアウトした場合 `false` を返します。 |
 | `WaitAsync(int, CancellationToken)` | ミリ秒タイムアウト付きで非同期待機します。取得できた場合 `true`、タイムアウトした場合 `false` を返します。 |
 | `Release(uint releaseCount)` | 1つ以上のスロットを解放します。解放前のカウントを返します。 |

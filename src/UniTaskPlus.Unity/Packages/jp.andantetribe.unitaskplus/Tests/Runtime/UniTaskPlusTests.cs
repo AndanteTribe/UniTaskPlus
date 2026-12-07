@@ -776,6 +776,28 @@ namespace UniTaskPlus.Tests.Runtime
             Assert.That(sem.CurrentCount, Is.EqualTo(1u));
         });
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CanceledScopeWaitPropagatesTokenWithoutAcquiring(bool cancelBeforeWait)
+        {
+            var initialCount = cancelBeforeWait ? 1u : 0u;
+            using var sem = new UniTaskSemaphore(initialCount, 1);
+            using var cts = new CancellationTokenSource();
+            if (cancelBeforeWait)
+            {
+                cts.Cancel();
+            }
+
+            var awaiter = sem.WaitScopeAsync(cts.Token).GetAwaiter();
+            Assert.That(awaiter.IsCompleted, Is.EqualTo(cancelBeforeWait));
+            cts.Cancel();
+
+            Assert.That(awaiter.IsCompleted, Is.True);
+            var exception = Assert.Catch<OperationCanceledException>(() => awaiter.GetResult());
+            Assert.That(exception.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(sem.CurrentCount, Is.EqualTo(initialCount));
+        }
+
         [UnityTest]
         public IEnumerator WaitScopeAsyncMultipleSequential() => UniTask.ToCoroutine(async () =>
         {
