@@ -61,7 +61,7 @@ public class SemaphoreExample : MonoBehaviour
 
     private async UniTask WorkerAsync(int id, UniTaskSemaphore sem)
     {
-        // WaitScopeAsync returns an IDisposable handle for release, so it can be automatically released with using
+        // Await the slot, then use the handle to release it when the scope ends.
         using (await sem.WaitScopeAsync())
         {
             Debug.Log($"Start {id}");
@@ -114,7 +114,7 @@ public class UniTaskBagExample : MonoBehaviour
 | `UniTaskSemaphore(uint initialCount, uint maxCount)` | Initializes a new instance. `initialCount` sets the initial number of allowed concurrent operations; `maxCount` sets the upper limit. |
 | `CurrentCount` | Gets the number of remaining slots available. |
 | `WaitAsync(CancellationToken)` | Asynchronously waits to enter the semaphore. |
-| `WaitScopeAsync(CancellationToken)` | Asynchronously waits to enter the semaphore and returns a `Handle` that releases it on `Dispose`. |
+| `WaitScopeAsync(CancellationToken)` | Returns a `ScopeAwaitable`. Await it once to obtain a `Handle` that releases the semaphore on `Dispose`. |
 | `WaitAsync(TimeSpan, CancellationToken)` | Asynchronously waits with a `TimeSpan` timeout. Returns `true` if acquired, `false` if timed out. |
 | `WaitAsync(int, CancellationToken)` | Asynchronously waits with a millisecond timeout. Returns `true` if acquired, `false` if timed out. |
 | `Release(uint releaseCount)` | Releases one or more slots. Returns the count before the release. |

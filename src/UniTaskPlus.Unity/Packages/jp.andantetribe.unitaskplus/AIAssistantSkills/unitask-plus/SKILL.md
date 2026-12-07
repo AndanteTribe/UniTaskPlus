@@ -25,7 +25,7 @@ For multithreaded mutual exclusion or concurrency control, use `.NET SemaphoreSl
 
 ## UniTaskSemaphore
 
-`UniTaskSemaphore` is an async semaphore for UniTask. It follows a subset of `SemaphoreSlim` API design so the basic model transfers: wait to acquire a slot, release when done, and optionally use timeouts/cancellation. The main addition is `WaitScopeAsync`, which returns a handle that releases automatically on `Dispose`.
+`UniTaskSemaphore` is an async semaphore for UniTask. It follows a subset of `SemaphoreSlim` API design so the basic model transfers: wait to acquire a slot, release when done, and optionally use timeouts/cancellation. The main addition is `WaitScopeAsync`: await it to obtain a handle that releases automatically on `Dispose`.
 
 ### API
 
@@ -41,7 +41,7 @@ Waiting:
 | Member | Returns | Notes |
 | --- | --- | --- |
 | `WaitAsync(CancellationToken cancellationToken = default)` | `UniTask` | Waits until a slot is acquired. Release manually. Cancellation throws `OperationCanceledException`. |
-| `WaitScopeAsync(CancellationToken cancellationToken = default)` | `UniTask<Handle>` | Waits and returns a handle that releases on `Dispose`. Prefer this for exception-safe code. |
+| `WaitScopeAsync(CancellationToken cancellationToken = default)` | `UniTaskSemaphore.ScopeAwaitable` | Await once to obtain a handle that releases on `Dispose`. Prefer this for exception-safe code. |
 | `WaitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)` | `UniTask<bool>` | Waits with timeout. Returns `true` when acquired and `false` on timeout. |
 | `WaitAsync(int millisecondsTimeout, CancellationToken cancellationToken = default)` | `UniTask<bool>` | Millisecond timeout overload. Returns `true` when acquired and `false` on timeout. |
 

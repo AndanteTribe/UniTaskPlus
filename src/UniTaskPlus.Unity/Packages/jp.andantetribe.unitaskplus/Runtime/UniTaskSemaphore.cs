@@ -45,7 +45,7 @@ namespace UniTaskPlus
     ///
     ///     private async UniTask WorkerAsync(int id, UniTaskSemaphore sem)
     ///     {
-    ///         // WaitScopeAsync returns an IDisposable handle for release, so it can be automatically released with using
+    ///         // Await the slot, then use the handle to release it when the scope ends.
     ///         using (await sem.WaitScopeAsync())
     ///         {
     ///             Debug.Log($"Start {id}");
@@ -112,12 +112,11 @@ namespace UniTaskPlus
         /// Asynchronously waits for the semaphore and gets a release handle.
         /// </summary>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that represents the asynchronous wait operation and returns a release handle.</returns>
-        public async UniTask<Handle> WaitScopeAsync(CancellationToken cancellationToken = default)
-        {
-            _ = await WaitAsyncCore(Timeout.Infinite, cancellationToken);
-            return new Handle(this);
-        }
+        /// <returns>An awaitable that yields a release handle when the semaphore is acquired. Await it only once.</returns>
+        /// <exception cref="ObjectDisposedException">The semaphore has been disposed.</exception>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ScopeAwaitable WaitScopeAsync(CancellationToken cancellationToken = default) =>
+            new(this, WaitAsync(cancellationToken));
 
         /// <summary>
         /// Asynchronously waits for the semaphore with timeout.
@@ -307,6 +306,49 @@ namespace UniTaskPlus
             [MethodImpl(MethodImplOptions.NoInlining)]
             static void ThrowObjectDisposed(UniTaskSemaphore semaphore) =>
                 throw new ObjectDisposedException(semaphore.GetType().FullName);
+        }
+
+        /// <summary>
+        /// A wait for a semaphore slot that yields a <see cref="Handle"/> when awaited.
+        /// </summary>
+        public readonly struct ScopeAwaitable
+        {
+            private readonly Awaiter _awaiter;
+
+            internal ScopeAwaitable(UniTaskSemaphore semaphore, UniTask wait) =>
+                _awaiter = new Awaiter(semaphore, wait.GetAwaiter());
+
+            /// <summary>Gets the awaiter for this wait.</summary>
+            public Awaiter GetAwaiter() => _awaiter;
+
+            /// <summary>Awaits the underlying wait and returns a release handle on success.</summary>
+            public readonly struct Awaiter : ICriticalNotifyCompletion
+            {
+                private readonly UniTaskSemaphore _semaphore;
+                private readonly UniTask.Awaiter _waitAwaiter;
+
+                internal Awaiter(UniTaskSemaphore semaphore, UniTask.Awaiter waitAwaiter)
+                {
+                    _semaphore = semaphore;
+                    _waitAwaiter = waitAwaiter;
+                }
+
+                /// <summary>Whether the wait has completed.</summary>
+                public bool IsCompleted => _waitAwaiter.IsCompleted;
+
+                /// <summary>Gets the release handle or propagates the wait's exception.</summary>
+                public Handle GetResult()
+                {
+                    _waitAwaiter.GetResult();
+                    return new Handle(_semaphore);
+                }
+
+                /// <inheritdoc/>
+                public void OnCompleted(Action continuation) => _waitAwaiter.OnCompleted(continuation);
+
+                /// <inheritdoc/>
+                public void UnsafeOnCompleted(Action continuation) => _waitAwaiter.UnsafeOnCompleted(continuation);
+            }
         }
 
         /// <summary>
