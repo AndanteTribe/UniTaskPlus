@@ -2,6 +2,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using UniTaskPlus.Internal;
@@ -10,8 +11,12 @@ using UnityEngine.Assertions;
 namespace UniTaskPlus
 {
     /// <summary>
-    /// A <see cref="SemaphoreSlim"/> implementation for UniTask.
+    /// A <see cref="SemaphoreSlim"/>-like semaphore for Unity's main thread.
     /// </summary>
+    /// <remarks>
+    /// Access the semaphore, dispose its handles and cancel its tokens on the main thread.
+    /// Release and cancellation can run waiting continuations inline. Timeouts use game time.
+    /// </remarks>
     /// <example>
     /// <code>
     /// <![CDATA[
@@ -53,8 +58,10 @@ namespace UniTaskPlus
     /// </code>
     /// </example>
     [DebuggerDisplay("Current Count = {CurrentCount}")]
-    public sealed class UniTaskSemaphore : IDisposable
+    public class UniTaskSemaphore : IDisposable
     {
+        private const long MaxTimerMilliseconds = uint.MaxValue - 1L;
+
         /// <summary>
         /// The number of remaining tasks that can pass through (available slots).
         /// </summary>
@@ -62,12 +69,9 @@ namespace UniTaskPlus
         public uint CurrentCount { get; private set; }
 
         private readonly uint _maxCount;
-
-        private UniTaskNode<bool>? _asyncHead;
-
-        private UniTaskNode<bool>? _asyncTail;
-
-        private bool _isDisposed;
+        private bool _disposed;
+        private UniTaskNode? _asyncHead;
+        private UniTaskNode? _asyncTail;
 
         /// <summary>
         /// Initialize a new instance of the <see cref="UniTaskSemaphore"/> class.
@@ -98,9 +102,10 @@ namespace UniTaskPlus
         /// </summary>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A task that represents the asynchronous wait operation.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public UniTask WaitAsync(in CancellationToken cancellationToken = default)
         {
-            return WaitAsync(Timeout.Infinite, cancellationToken).AsUniTask();
+            return WaitAsyncCore(Timeout.Infinite, cancellationToken).AsUniTask();
         }
 
         /// <summary>
@@ -110,7 +115,7 @@ namespace UniTaskPlus
         /// <returns>A task that represents the asynchronous wait operation and returns a release handle.</returns>
         public async UniTask<Handle> WaitScopeAsync(CancellationToken cancellationToken = default)
         {
-            await WaitAsync(Timeout.Infinite, cancellationToken);
+            _ = await WaitAsyncCore(Timeout.Infinite, cancellationToken);
             return new Handle(this);
         }
 
@@ -124,12 +129,12 @@ namespace UniTaskPlus
         public UniTask<bool> WaitAsync(in TimeSpan timeout, in CancellationToken cancellationToken = default)
         {
             var totalMilliseconds = (long)timeout.TotalMilliseconds;
-            if (totalMilliseconds < -1 || totalMilliseconds > int.MaxValue)
+            if (totalMilliseconds < Timeout.Infinite)
             {
-                throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive.");
+                throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must be non-negative or -1 milliseconds for an infinite wait.");
             }
 
-            return WaitAsync((int)timeout.TotalMilliseconds, cancellationToken);
+            return WaitAsyncCore(totalMilliseconds, cancellationToken);
         }
 
         /// <summary>
@@ -142,16 +147,17 @@ namespace UniTaskPlus
         /// <exception cref="ArgumentOutOfRangeException">millisecondsTimeout is outside the valid range.</exception>
         public UniTask<bool> WaitAsync(in int millisecondsTimeout, in CancellationToken cancellationToken = default)
         {
-            if (_isDisposed)
+            if (millisecondsTimeout < Timeout.Infinite)
             {
-                throw new ObjectDisposedException(nameof(UniTaskSemaphore));
+                throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must be non-negative or -1 for an infinite wait.");
             }
 
-            if (millisecondsTimeout < -1)
-            {
-                throw new ArgumentOutOfRangeException(nameof(millisecondsTimeout), millisecondsTimeout, "The timeout must represent a value between -1 and Int32.MaxValue, inclusive.");
-            }
+            return WaitAsyncCore(millisecondsTimeout, cancellationToken);
+        }
 
+        private UniTask<bool> WaitAsyncCore(long millisecondsTimeout, CancellationToken cancellationToken)
+        {
+            CheckDispose();
             if (cancellationToken.IsCancellationRequested)
             {
                 return UniTask.FromCanceled<bool>(cancellationToken);
@@ -168,17 +174,17 @@ namespace UniTaskPlus
                 return UniTask.FromResult(false);
             }
 
-            Assert.IsTrue(CurrentCount == 0, "CurrentCount should never be negative");
-            var asyncWaiter = CreateAndAddAsyncWaiter();
-            return millisecondsTimeout == Timeout.Infinite && !cancellationToken.CanBeCanceled
-                ? asyncWaiter.WaitAsync(Timeout.Infinite)
-                : WaitUntilCountOrTimeoutAsync(asyncWaiter, millisecondsTimeout, cancellationToken);
-        }
+            // Task.WaitAsync validates the timer range only when a timer is needed.
+            if (millisecondsTimeout > MaxTimerMilliseconds)
+            {
+                return UniTask.FromException<bool>(new ArgumentOutOfRangeException(
+                    "timeout", $"A finite timer cannot exceed {MaxTimerMilliseconds} milliseconds."));
+            }
 
-        private UniTaskNode<bool> CreateAndAddAsyncWaiter()
-        {
-            var node = UniTaskNode<bool>.Create();
-
+            var node = UniTaskNode.Create();
+            // Registration can fail (e.g. if the timeout PlayerLoop timing is unavailable).
+            // On the main thread nobody can release a permit before the waiter is linked.
+            var wait = node.WaitAsync(this, millisecondsTimeout, cancellationToken);
             if (_asyncHead == null)
             {
                 Assert.IsTrue(_asyncTail == null, "If head is null, so too should be tail");
@@ -193,16 +199,12 @@ namespace UniTaskPlus
                 _asyncTail = node;
             }
 
-            return node;
+            return wait;
         }
 
-        private bool RemoveAsyncWaiter(UniTaskNode<bool> node)
+        internal void RemoveAsyncWaiter(UniTaskNode node)
         {
-            Assert.IsFalse(node == null, "Expected non-null task");
-
-            var wasInList = _asyncHead == node || node!.Prev != null;
-
-            if (node!.Next != null)
+            if (node.Next != null)
             {
                 node.Next.Prev = node.Prev;
             }
@@ -221,31 +223,7 @@ namespace UniTaskPlus
             Assert.IsTrue((_asyncHead, _asyncTail) is (null, null) or (not null, not null), "Head is null iff tail is null");
 
             node.Next = node.Prev = null;
-
-            return wasInList;
-        }
-
-        private async UniTask<bool> WaitUntilCountOrTimeoutAsync(UniTaskNode<bool> asyncWaiter, int millisecondsTimeout, CancellationToken cancellationToken)
-        {
-            Assert.IsFalse(asyncWaiter == null, "Waiter should have been constructed");
-
-            using var registration = cancellationToken.RegisterWithoutCaptureExecutionContext(static self => ((UniTaskNode<bool>)self!).TrySetCanceled(), asyncWaiter);
-
-            try
-            {
-                await asyncWaiter!.WaitAsync(millisecondsTimeout);
-                return true;
-            }
-            catch (Exception)
-            {
-                if (RemoveAsyncWaiter(asyncWaiter!))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    return false;
-                }
-
-                throw;
-            }
+            node.UnregisterCancellation();
         }
 
         /// <summary>
@@ -258,68 +236,77 @@ namespace UniTaskPlus
         /// <exception cref="SemaphoreFullException">The semaphore is already at maximum capacity.</exception>
         public uint Release(uint releaseCount = 1)
         {
-            if (_isDisposed)
-            {
-#if UNITY_EDITOR
-                if (!UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode)
-                {
-                    goto ForceRelease;
-                }
-#endif
-                throw new ObjectDisposedException(nameof(UniTaskSemaphore));
-            }
-
-        ForceRelease:
+            CheckDispose();
             if (releaseCount < 1)
             {
                 throw new ArgumentOutOfRangeException(nameof(releaseCount), releaseCount, "The releaseCount argument must be greater than zero.");
             }
-
-            var currentCount = CurrentCount;
-            var returnCount = currentCount;
-
-            if (_maxCount - currentCount < releaseCount)
+            var previousCount = CurrentCount;
+            if (_maxCount - previousCount < releaseCount)
             {
                 throw new SemaphoreFullException();
             }
 
-            currentCount += releaseCount;
-
-            if (_asyncHead != null)
+            // Commit the entire grant before running even the first continuation: it may call
+            // WaitAsync, Release or Cancel inline and can immediately reuse its own pooled node.
+            var granted = _asyncHead;
+            var available = previousCount + releaseCount;
+            UniTaskNode? last = null;
+            while (available > 0 && _asyncHead != null)
             {
-                Assert.IsFalse(_asyncTail == null, "tail should not be null if head isn't null");
-                while (currentCount > 0 && _asyncHead != null)
+                var waiter = _asyncHead;
+                RemoveAsyncWaiter(waiter);
+                if (last != null)
                 {
-                    --currentCount;
-
-                    var waiterTask = _asyncHead;
-                    RemoveAsyncWaiter(waiterTask);
-                    waiterTask.TrySetResult(true);
+                    last.Next = waiter;
                 }
+                last = waiter;
+                available--;
             }
-            CurrentCount = currentCount;
+            CurrentCount = available;
 
-            return returnCount;
+            while (granted != null)
+            {
+                var next = granted.Next;
+                granted.Next = null;
+                granted.SetAcquired();
+                granted = next;
+            }
+            return previousCount;
         }
 
         /// <inheritdoc/>
         public void Dispose()
         {
             Dispose(true);
+            GC.SuppressFinalize(this);
         }
 
         /// <summary>
-        /// Dispose pattern implementation.
+        /// Releases the semaphore's resources. Overrides should call the base implementation.
         /// </summary>
-        /// <param name="disposing"></param>
-        public void Dispose(bool disposing)
+        /// <param name="disposing">True for explicit disposal; false to release only unmanaged resources.</param>
+        protected virtual void Dispose(bool disposing)
         {
             if (disposing)
             {
-                _isDisposed = true;
+                _disposed = true;
                 _asyncHead = null;
                 _asyncTail = null;
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void CheckDispose()
+        {
+            if (_disposed)
+            {
+                ThrowObjectDisposed(this);
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static void ThrowObjectDisposed(UniTaskSemaphore semaphore) =>
+                throw new ObjectDisposedException(semaphore.GetType().FullName);
         }
 
         /// <summary>

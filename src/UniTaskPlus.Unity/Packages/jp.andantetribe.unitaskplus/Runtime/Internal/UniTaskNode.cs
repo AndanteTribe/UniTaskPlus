@@ -8,109 +8,120 @@ using Cysharp.Threading.Tasks;
 namespace UniTaskPlus.Internal
 {
     /// <summary>
-    /// A similar implementation of <see cref="AutoResetUniTaskCompletionSource{T}"/> that supports list structure pooling.
-    /// Also supports high-performance timeout control using <see cref="TimeoutController"/>.
+    /// A single semaphore wait, pooled after its result is consumed.
     /// </summary>
-    internal sealed class UniTaskNode<T> : IUniTaskSource<T>, ITaskPoolNode<UniTaskNode<T>>, IPromise<T>
+    internal sealed class UniTaskNode : IUniTaskSource<bool>, ITaskPoolNode<UniTaskNode>
     {
-        private static TaskPool<UniTaskNode<T>> s_pool;
-        private UniTaskNode<T>? _poolNextNode;
-        ref UniTaskNode<T> ITaskPoolNode<UniTaskNode<T>>.NextNode => ref _poolNextNode!;
+        private static TaskPool<UniTaskNode> s_pool;
+        private static readonly Action<object?> s_cancelOrTimeout = static state => ((UniTaskNode)state!).CancelOrTimeout();
+        private UniTaskNode? _poolNextNode;
+        ref UniTaskNode ITaskPoolNode<UniTaskNode>.NextNode => ref _poolNextNode!;
 
-        private readonly TimeoutController _timeoutController = new TimeoutController();
-        private CancellationToken _timeoutToken;
+        private UniTaskSemaphore? _semaphore;
+        private CancellationToken _cancellationToken;
+        private TimeoutController? _timeoutController;
         private CancellationTokenRegistration _timeoutRegistration;
-        private CancellationToken _externalCancellationToken;
         private CancellationTokenRegistration _externalCancellationRegistration;
 
-        private UniTaskCompletionSourceCore<T> _core;
-        private short _version;
+        private UniTaskCompletionSourceCore<bool> _core;
 
-        public UniTaskNode<T>? Prev { get; set; }
-        public UniTaskNode<T>? Next { get; set; }
+        public UniTaskNode? Prev { get; set; }
+        public UniTaskNode? Next { get; set; }
 
-        static UniTaskNode()
-        {
-            TaskPool.RegisterSizeGetter(typeof(UniTaskNode<T>), () => s_pool.Size);
-        }
+        static UniTaskNode() => TaskPool.RegisterSizeGetter(typeof(UniTaskNode), static () => s_pool.Size);
 
         private UniTaskNode()
         {
         }
 
         [DebuggerHidden]
-        public static UniTaskNode<T> Create()
+        public static UniTaskNode Create()
         {
             if (!s_pool.TryPop(out var result))
             {
-                result = new UniTaskNode<T>();
+                result = new UniTaskNode();
             }
-            result._version = result._core.Version;
             TaskTracker.TrackActiveTask(result, 2);
             return result;
         }
 
-        [DebuggerHidden]
-        public UniTask<T> WaitAsync(in int millisecondsTimeout, in CancellationToken cancellationToken = default)
+        public UniTask<bool> WaitAsync(UniTaskSemaphore semaphore, long millisecondsTimeout, CancellationToken cancellationToken)
         {
-            if (cancellationToken.CanBeCanceled)
+            var wait = new UniTask<bool>(this, _core.Version);
+            if (millisecondsTimeout == Timeout.Infinite && !cancellationToken.CanBeCanceled)
             {
-                _externalCancellationToken = cancellationToken;
-                _externalCancellationRegistration = cancellationToken.RegisterWithoutCaptureExecutionContext(static state =>
-                {
-                    var self = (UniTaskNode<T>)state!;
-                    self.TrySetCanceled(self._externalCancellationToken);
-                }, this);
+                return wait;
             }
 
+            _semaphore = semaphore;
+            _cancellationToken = cancellationToken;
             if (millisecondsTimeout != Timeout.Infinite)
             {
-                _timeoutToken = _timeoutController.Timeout(millisecondsTimeout);
-                _timeoutRegistration = _timeoutToken.RegisterWithoutCaptureExecutionContext(static state =>
-                {
-                    var self = (UniTaskNode<T>)state!;
-                    self.TrySetCanceled(self._timeoutToken);
-                }, this);
+                _timeoutController ??= new TimeoutController();
+                var timeoutToken = _timeoutController.Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout));
+                _timeoutRegistration = timeoutToken.UnsafeRegister(s_cancelOrTimeout, this);
             }
+            if (cancellationToken.CanBeCanceled)
+            {
+                _externalCancellationRegistration = cancellationToken.UnsafeRegister(s_cancelOrTimeout, this);
+            }
+            return wait;
+        }
 
-            return new UniTask<T>(this, _core.Version);
+        private void CancelOrTimeout()
+        {
+            var token = _cancellationToken;
+            _semaphore!.RemoveAsyncWaiter(this);
+            if (token.IsCancellationRequested)
+            {
+                _ = _core.TrySetCanceled(token);
+            }
+            else
+            {
+                _ = _core.TrySetResult(false);
+            }
+        }
+
+        // Unregister before any continuation can reenter and cancel a waiter already granted a permit.
+        public void UnregisterCancellation()
+        {
+            if (_semaphore == null)
+            {
+                return;
+            }
+            _externalCancellationRegistration.Dispose();
+            _externalCancellationRegistration = default;
+            _cancellationToken = default;
+            _timeoutRegistration.Dispose();
+            _timeoutRegistration = default;
+            _timeoutController?.Reset();
+            _semaphore = null;
         }
 
         [DebuggerHidden]
-        public bool TrySetResult(T result)
-        {
-            return _version == _core.Version && _core.TrySetResult(result);
-        }
+        public void SetAcquired() => _core.TrySetResult(true);
 
         [DebuggerHidden]
-        public bool TrySetCanceled(CancellationToken cancellationToken = default)
+        public bool GetResult(short token)
         {
-            return _version == _core.Version && _core.TrySetCanceled(cancellationToken);
-        }
-
-        [DebuggerHidden]
-        public bool TrySetException(Exception exception)
-        {
-            return _version == _core.Version && _core.TrySetException(exception);
-        }
-
-        [DebuggerHidden]
-        public T GetResult(short token)
-        {
+            bool result;
             try
             {
-                return _core.GetResult(token);
+                result = _core.GetResult(token);
             }
-            finally
+            catch (OperationCanceledException)
             {
-                TryReturn();
+                ReturnToPool();
+                throw;
             }
+            ReturnToPool();
+            return result;
         }
 
         [DebuggerHidden]
         void IUniTaskSource.GetResult(short token)
         {
-            GetResult(token);
+            _ = GetResult(token);
         }
 
         [DebuggerHidden]
@@ -132,21 +143,11 @@ namespace UniTaskPlus.Internal
         }
 
         [DebuggerHidden]
-        private bool TryReturn()
+        private void ReturnToPool()
         {
             TaskTracker.RemoveTracking(this);
             _core.Reset();
-            _timeoutToken = CancellationToken.None;
-            _timeoutRegistration.Dispose();
-            if (!_timeoutController.IsTimeout())
-            {
-                _timeoutController.Reset();
-            }
-            _externalCancellationToken = CancellationToken.None;
-            _externalCancellationRegistration.Dispose();
-            Prev = null;
-            Next = null;
-            return s_pool.TryPush(this);
+            _ = s_pool.TryPush(this);
         }
     }
 }

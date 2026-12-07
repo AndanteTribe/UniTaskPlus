@@ -69,7 +69,7 @@ namespace UniTaskPlus
         }
 
         /// <inheritdoc />
-        public UniTask DisposeAsync()
+        public readonly UniTask DisposeAsync()
         {
             if (_tasks == null)
             {

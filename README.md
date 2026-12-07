@@ -31,6 +31,10 @@ For AI Assistant Skill installation instructions, see [AI Assistant Skill](#ai-a
 
 ### UniTaskSemaphore
 
+Use it only on Unity's main thread, including handle disposal and cancellation of tokens passed to waits. For a timed cancellation, use UniTask's PlayerLoop-based `CancelAfterSlim()`. For cross-thread coordination, use `SemaphoreSlim`.
+
+`Release(n)` assigns all available permits to queued waiters before resuming any of them. A waiting continuation can run inside `Release()` or `Cancel()`. If `Cancel()` removes a waiter first, a subsequent `Release()` leaves the permit for another waiter. Wait timeouts use game time.
+
 ```csharp
 using System;
 using Cysharp.Threading.Tasks;

@@ -31,6 +31,10 @@ AI Assistant Skill の導入方法については、[AI Assistant Skill](#ai-ass
 
 ### UniTaskSemaphore
 
+Unity のメインスレッド専用です。ハンドルの破棄や、待機に渡したトークンのキャンセルもメインスレッドで行ってください。時間指定でキャンセルする場合は PlayerLoop で動く `CancelAfterSlim()`、スレッド間の排他制御には `SemaphoreSlim` を使います。
+
+`Release(n)` は枠を待機者に割り当て終えてから、その続きを再開します。`await` の続きは `Release()` や `Cancel()` が戻る前に動くことがあります。`Cancel()` で先に列から外れた待機者は、その後の `Release()` の枠を消費しません。待機のタイムアウトはゲーム時間に従います。
+
 ```csharp
 using System;
 using Cysharp.Threading.Tasks;
